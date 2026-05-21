@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pre-commit-ai-coauthor"
+version = "0.1.0"
+description = "Pre-commit hook to detect AI Co-Authored-By trailers in commit messages."
+readme = "README.md"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+authors = [{ name = "clawdbot693" }]
+
+[project.urls]
+Homepage = "https://github.com/clawdbot693/pre-commit-ai-coauthor"
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+detect-ai-coauthors = "detect_ai_authors:main"
+
+[tool.setuptools]
+py-modules = ["detect_ai_authors"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

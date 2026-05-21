@@ -1,0 +1,6 @@
+- id: detect-ai-coauthors
+  name: detect-ai-coauthors
+  description: Detect Co-Authored-By trailers that match a configurable allowlist of AI markers.
+  entry: detect-ai-coauthors
+  language: python
+  stages: [commit-msg]
