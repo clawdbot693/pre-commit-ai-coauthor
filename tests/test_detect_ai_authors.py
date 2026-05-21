@@ -1,7 +1,7 @@
 """Tests for ``detect_ai_authors``.
 
-Covers all three modes (warn / block / strip), the "Anthony Real Human"
-false-positive guard, word-boundary matching, the match scope (only
+Covers all three modes (warn / block / strip), the false-positive guards,
+word-boundary matching, re.escape() correctness, the match scope (only
 Co-Authored-By trailers), and the configurable allowlist.
 """
 import detect_ai_authors as dai
@@ -92,9 +92,31 @@ def test_strip_keeps_human_coauthor(tmp_path):
     assert result.count("Co-authored-by") == 1
 
 
-# --- false-positive guard -------------------------------------------------
+def test_strip_removes_multiple_consecutive_ai_trailers(tmp_path):
+    # Two consecutive AI trailers: both removed, message stays well-formed
+    # (subject preserved, exactly one trailing newline, no dangling blanks).
+    commit = (
+        "Big refactor\n"
+        "\n"
+        "Co-authored-by: Claude <noreply@anthropic.com>\n"
+        "Co-authored-by: Copilot <copilot@users.noreply.github.com>\n"
+    )
+    msg = _write(tmp_path, commit)
+    rc = dai.main(["--mode", "strip", str(msg)])
+    result = msg.read_text(encoding="utf-8")
+    assert rc == 0
+    assert "Co-authored-by" not in result
+    assert "anthropic.com" not in result
+    assert "copilot" not in result.lower()
+    assert result == "Big refactor\n"
+
+
+# --- false-positive guards ------------------------------------------------
 
 def test_anthony_real_human_not_flagged_in_any_mode(tmp_path, capsys):
+    # NOTE: "Anthony" contains no marker substring at all, so this is only a
+    # sanity check. The real word-boundary guard is the Abbott/Talbot test
+    # below, where the name genuinely contains the "bot" substring.
     for mode in ("warn", "block", "strip"):
         msg = _write(tmp_path, HUMAN_COMMIT)
         rc = dai.main(["--mode", mode, str(msg)])
@@ -104,14 +126,15 @@ def test_anthony_real_human_not_flagged_in_any_mode(tmp_path, capsys):
         assert msg.read_text(encoding="utf-8") == HUMAN_COMMIT
 
 
-def test_word_boundary_bot_does_not_match_robert_abbott(tmp_path, capsys):
-    # "Abbott" contains the substring "bot"; the word-boundary guard keeps it
-    # from matching the "bot" marker (the classic "Robert" false-positive).
-    commit = "Update changelog\n\nCo-authored-by: Robert Abbott <robert@example.com>\n"
-    msg = _write(tmp_path, commit)
-    rc = dai.main(["--mode", "block", str(msg)])
-    assert rc == 0
-    assert capsys.readouterr().err == ""
+def test_word_boundary_guards_names_containing_bot_substring(tmp_path, capsys):
+    # Real humans whose names contain the substring "bot" -- Abbott, Talbot --
+    # must not trip the "bot" marker. This IS the real boundary guard.
+    for name in ("Robert Abbott", "Mary Talbot"):
+        commit = f"Tidy up\n\nCo-authored-by: {name} <person@example.com>\n"
+        msg = _write(tmp_path, commit)
+        rc = dai.main(["--mode", "block", str(msg)])
+        assert rc == 0, f"{name} must not be flagged"
+        assert capsys.readouterr().err == ""
 
 
 def test_bracketed_bot_account_is_flagged(tmp_path, capsys):
@@ -121,6 +144,25 @@ def test_bracketed_bot_account_is_flagged(tmp_path, capsys):
     rc = dai.main(["--mode", "block", str(msg)])
     assert rc != 0
     assert "bot" in capsys.readouterr().err
+
+
+# --- re.escape() correctness ----------------------------------------------
+
+def test_marker_dot_is_literal_not_a_wildcard(tmp_path, capsys):
+    # re.escape() in compile_markers() means the '.' in 'claude.com' matches
+    # a literal dot only -- 'claudexcom' must NOT match.
+    no_match = "Subject\n\nCo-authored-by: Tool <tool@claudexcom>\n"
+    msg = _write(tmp_path, no_match)
+    rc = dai.main(["--mode", "block", str(msg)])
+    assert rc == 0, "'claudexcom' must not match the 'claude.com' marker"
+    assert capsys.readouterr().err == ""
+
+    # ... and the literal 'claude.com' DOES match.
+    yes_match = "Subject\n\nCo-authored-by: Tool <tool@claude.com>\n"
+    msg = _write(tmp_path, yes_match)
+    rc = dai.main(["--mode", "block", str(msg)])
+    assert rc != 0, "'claude.com' must match the 'claude.com' marker"
+    assert "claude.com" in capsys.readouterr().err
 
 
 # --- match scope: only Co-Authored-By -------------------------------------
@@ -162,13 +204,22 @@ def test_custom_allowlist_matches_new_marker(tmp_path, capsys):
     assert "gemini" in capsys.readouterr().err.lower()
 
 
-def test_custom_allowlist_can_exclude_defaults(tmp_path, capsys):
-    # Restricting the allowlist to just openai.com means a Claude/anthropic
-    # trailer is no longer flagged -- proving the allowlist is honored.
+def test_custom_allowlist_replaces_and_can_exclude_defaults(tmp_path, capsys):
+    # --allowlist REPLACES the defaults: restricting it to just openai.com
+    # means a Claude/anthropic trailer is no longer flagged.
     msg = _write(tmp_path, AI_COMMIT)
     rc = dai.main(["--mode", "block", "--allowlist", "openai.com", str(msg)])
     assert rc == 0
     assert capsys.readouterr().err == ""
+
+
+def test_exact_github_claude_trailer_is_flagged(tmp_path, capsys):
+    # The exact trailer GitHub / Claude Code emits must be caught by defaults.
+    commit = "Implement feature\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"
+    msg = _write(tmp_path, commit)
+    rc = dai.main(["--mode", "block", str(msg)])
+    assert rc != 0
+    assert "anthropic.com" in capsys.readouterr().err
 
 
 def test_default_allowlist_flags_known_ai_markers(tmp_path, capsys):
@@ -199,3 +250,11 @@ def test_trailer_key_and_marker_are_case_insensitive(tmp_path, capsys):
     rc = dai.main(["--mode", "block", str(msg)])
     assert rc != 0
     capsys.readouterr()
+
+
+def test_empty_allowlist_and_no_filenames_are_safe_noops(tmp_path):
+    # An empty allowlist compiles to no markers -> nothing is ever flagged.
+    msg = _write(tmp_path, AI_COMMIT)
+    assert dai.main(["--mode", "block", "--allowlist", "", str(msg)]) == 0
+    # No filenames (e.g. hook misconfigured) -> a clean exit 0.
+    assert dai.main(["--mode", "block"]) == 0
