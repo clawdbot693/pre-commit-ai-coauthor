@@ -105,3 +105,5 @@ match scope, and the configurable allowlist.
 ## License
 
 MIT
+
+<!-- KAN-52 live API smoke test: throwaway draft PR, will be closed. -->
